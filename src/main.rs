@@ -1,164 +1,287 @@
-//! SigmaOS-ldap-client — CLI over the persistent client store.
+//! SigmaOS-ldap-client — LDAP client CLI.
 //!
 //! Commands:
-//!   client add <id> <name> [kind] [detail]
-//!   client list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   conf [show|get|set]        ldap.conf management
+//!   uris / base / tls          common directives
+//!   parse-ldif <file>          parse + summarize LDIF
+//!   render-ldif <file>         canonical re-render of LDIF
+//!   check-ldif <file>          validate LDIF structure
+//!   filter <string>            parse RFC4515 filter, print AST
+//!   make-filter <attr> <val>   build (attr=value) filter
+//!   search [opts]              run ldapsearch (needs openldap tools)
+//!   modify <ldif>              run ldapmodify -f
+//!   add <ldif>                 run ldapadd -f
+//!   whoami                     run ldapwhoami
+//!   dn-check <dn>              validate DN syntax
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_LDAP_CLIENT_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/ldap-client.db`.
+//! Env: SIGMAOS_LDAP_CONF, SIGMAOS_LDAPRC, SIGMAOS_LDAPSEARCH etc.
 
-use std::path::PathBuf;
+use std::fs;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use ldap_client::{Client, Event, LdapClient};
+use ldap_client::{
+    base_dn, ldapadd_argv, ldapmodify_argv, ldapsearch_argv, ldapwhoami_argv, load_conf,
+    parse_conf, parse_filter, parse_ldif, render_conf, render_ldif, run_tool, system_conf,
+    tls_reqcert, uris, valid_dn, Filter,
+};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-ldap-client: {msg}");
-    ExitCode::FAILURE
+    eprintln!("sigmaos-ldap: {msg}");
+    ExitCode::from(1)
 }
 
-fn usage() -> ! {
+fn usage() -> ExitCode {
     eprintln!(
-        "usage: sigmaos-ldap-client [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 client add <id> <name> [kind] [detail]\n\
-         \x20 client list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+        "usage: sigmaos-ldap <conf|uris|base|tls|parse-ldif|render-ldif|check-ldif|filter|make-filter|search|modify|add|whoami|dn-check> ..."
     );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_LDAP_CLIENT_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/ldap-client.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/ldap-client.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("ldap-client.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some(cmd) = args.first() else {
+        return usage();
     };
-    let mut store = match LdapClient::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "client" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_client(Client {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    match cmd.as_str() {
+        "conf" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("show");
+            match sub {
+                "show" => match load_conf() {
+                    Ok(c) => {
+                        for (k, v) in &c.directives {
+                            println!("{k} {v}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => fail(e),
+                },
+                "get" => {
+                    let Some(k) = args.get(2) else {
+                        return usage();
+                    };
+                    match load_conf() {
+                        Ok(c) => match c.get(k) {
+                            Some(v) => {
+                                println!("{v}");
+                                ExitCode::SUCCESS
+                            }
+                            None => fail(format!("no directive {k}")),
+                        },
+                        Err(e) => fail(e),
+                    }
                 }
-            }
-            Some("list") => {
-                for it in store.clients() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
+                "set" => {
+                    let (Some(k), Some(v)) = (args.get(2), args.get(3)) else {
+                        return usage();
+                    };
+                    let path = system_conf();
+                    let mut c = match fs::read_to_string(&path) {
+                        Ok(t) => parse_conf(&t),
+                        Err(_) => ldap_client::LdapConf::default(),
+                    };
+                    c.set(k, v);
+                    if path.exists() {
+                        let _ = fs::copy(&path, path.with_extension("bak"));
+                    }
+                    let tmp = path.with_extension("tmp");
+                    match fs::write(&tmp, render_conf(&c)).and_then(|_| fs::rename(&tmp, &path)) {
+                        Ok(()) => {
+                            println!("set {k} {v}");
+                            ExitCode::SUCCESS
+                        }
+                        Err(e) => fail(format!("write: {e}")),
+                    }
                 }
+                _ => usage(),
             }
-            _ => usage(),
+        }
+        "uris" => match load_conf() {
+            Ok(c) => {
+                for u in uris(&c) {
+                    println!("{u}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
         },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        "base" => match load_conf() {
+            Ok(c) => match base_dn(&c) {
+                Some(b) => {
+                    println!("{b}");
+                    ExitCode::SUCCESS
                 }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
+                None => fail("no BASE configured"),
+            },
+            Err(e) => fail(e),
         },
-        "stats" => {
-            println!("clients: {}", store.client_count());
-            println!("events: {}", store.event_count());
+        "tls" => match load_conf() {
+            Ok(c) => {
+                for k in [
+                    "tls_cacert",
+                    "tls_cert",
+                    "tls_key",
+                    "tls_reqcert",
+                    "tls_ciphersuite",
+                ] {
+                    if let Some(v) = c.get(k) {
+                        println!("{k} {v}");
+                    }
+                }
+                match tls_reqcert(&c) {
+                    Some(r) => println!("tls_reqcert={r}"),
+                    None => println!("tls_reqcert=(default try)"),
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
+        "parse-ldif" | "render-ldif" | "check-ldif" => {
+            let Some(f) = args.get(1) else {
+                return usage();
+            };
+            let text = match fs::read_to_string(f) {
+                Ok(t) => t,
+                Err(e) => return fail(format!("read {f}: {e}")),
+            };
+            let recs = parse_ldif(&text);
+            match cmd.as_str() {
+                "parse-ldif" => {
+                    println!("{} records", recs.len());
+                    for r in &recs {
+                        let nattrs: usize = r
+                            .attrs
+                            .iter()
+                            .map(|(k, _)| k.clone())
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len();
+                        println!(
+                            "  dn: {} ({} attrs, changetype={})",
+                            r.dn,
+                            nattrs,
+                            r.changetype.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
+                "render-ldif" => print!("{}", render_ldif(&recs)),
+                "check-ldif" => {
+                    let mut problems = Vec::new();
+                    for (i, r) in recs.iter().enumerate() {
+                        if !valid_dn(&r.dn) {
+                            problems.push(format!("record {}: bad dn {:?}", i + 1, r.dn));
+                        }
+                        for (k, _) in &r.attrs {
+                            if k.is_empty() {
+                                problems.push(format!("record {}: empty attr name", i + 1));
+                            }
+                        }
+                    }
+                    if problems.is_empty() {
+                        println!("LDIF OK: {} records", recs.len());
+                    } else {
+                        for p in &problems {
+                            eprintln!("problem: {p}");
+                        }
+                        return ExitCode::from(1);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            ExitCode::SUCCESS
+        }
+        "filter" => {
+            let Some(f) = args.get(1) else {
+                return usage();
+            };
+            match parse_filter(f) {
+                Ok(flt) => {
+                    println!("{:#?}", flt);
+                    println!("rendered: {}", flt.render());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(format!("filter parse: {e}")),
+            }
+        }
+        "make-filter" => {
+            let (Some(a), Some(v)) = (args.get(1), args.get(2)) else {
+                return usage();
+            };
+            let f = Filter::Equality {
+                attr: a.clone(),
+                value: v.clone(),
+            };
+            println!("{}", f.render());
+            ExitCode::SUCCESS
+        }
+        "search" => {
+            let base = args.get(1).cloned();
+            let filter = args
+                .get(2)
+                .cloned()
+                .unwrap_or_else(|| "(objectClass=*)".into());
+            let attrs: Vec<String> = args.iter().skip(3).cloned().collect();
+            let b = match base.or_else(|| load_conf().ok().and_then(|c| base_dn(&c))) {
+                Some(b) => b,
+                None => return fail("no base DN (arg or BASE directive)"),
+            };
+            let argv = ldapsearch_argv(&b, "sub", &filter, &attrs);
+            println!("$ {}", argv.join(" "));
+            match run_tool(&argv) {
+                Ok(st) => {
+                    if st.success() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(st.code().unwrap_or(1) as u8)
+                    }
+                }
+                Err(e) => fail(format!("ldapsearch: {e}")),
+            }
+        }
+        "modify" | "add" => {
+            let Some(f) = args.get(1) else {
+                return usage();
+            };
+            let argv = if cmd == "modify" {
+                ldapmodify_argv(Some(f))
+            } else {
+                ldapadd_argv(Some(f))
+            };
+            println!("$ {}", argv.join(" "));
+            match run_tool(&argv) {
+                Ok(st) => {
+                    if st.success() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(st.code().unwrap_or(1) as u8)
+                    }
+                }
+                Err(e) => fail(format!("{cmd}: {e}")),
+            }
+        }
+        "whoami" => {
+            let argv = ldapwhoami_argv();
+            println!("$ {}", argv.join(" "));
+            match run_tool(&argv) {
+                Ok(st) => {
+                    if st.success() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(st.code().unwrap_or(1) as u8)
+                    }
+                }
+                Err(e) => fail(format!("ldapwhoami: {e}")),
+            }
+        }
+        "dn-check" => {
+            let Some(d) = args.get(1) else {
+                return usage();
+            };
+            if valid_dn(d) {
+                println!("OK: {d}");
+                ExitCode::SUCCESS
+            } else {
+                fail(format!("invalid DN: {d}"))
+            }
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
