@@ -298,9 +298,7 @@ pub fn ldif_escape(value: &str) -> (String, bool) {
     // escape per RFC: leading # or ; or space, or non-ASCII/control
     let mut out = String::new();
     for (i, c) in value.chars().enumerate() {
-        if (i == 0 && (c == '#' || c == ';' || c == ' '))
-            || (c as u32) < 0x20
-            || (c as u32) == 0x7f
+        if (i == 0 && (c == '#' || c == ';' || c == ' ')) || (c as u32) < 0x20 || (c as u32) == 0x7f
         {
             out.push_str(&format!("\\{:02x}", c as u32));
         } else {
@@ -697,7 +695,7 @@ dn: cn=bob,dc=example,dc=com
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_nanos()
         ));
         fs::create_dir_all(&dir).unwrap();
