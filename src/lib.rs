@@ -689,7 +689,7 @@ dn: cn=bob,dc=example,dc=com
 
     #[test]
     fn load_merged_conf() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "sigmaos-ldap-{}-{}",
             std::process::id(),
