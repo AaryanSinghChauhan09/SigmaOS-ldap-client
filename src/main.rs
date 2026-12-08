@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-ldap-client — LDAP client CLI.
 //!
 //! Commands:
