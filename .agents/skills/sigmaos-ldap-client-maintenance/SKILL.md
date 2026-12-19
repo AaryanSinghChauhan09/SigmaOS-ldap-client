@@ -1,6 +1,6 @@
 ---
 name: sigmaos-ldap-client-maintenance
-description: Maintain SigmaOS-ldap-client (system): LDAP Client
+description: "Maintain SigmaOS-ldap-client (system): LDAP Client"
 ---
 
 # SigmaOS-ldap-client Maintenance & Parity Skill
