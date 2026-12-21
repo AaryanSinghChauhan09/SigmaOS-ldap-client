@@ -1,6 +1,6 @@
 # SigmaOS-ldap-client
 
-- **Description:** LDAP Client
+- **Description:** SigmaOS-ldap-client — Cloud component for SigmaOS.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~1007 non-empty LOC
 - **Tests:** `tests/` present
