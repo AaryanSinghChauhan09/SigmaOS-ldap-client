@@ -3,7 +3,7 @@ name = "SigmaOS-ldap-client"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "LDAP Client"
+description = "SigmaOS-ldap-client — Cloud component for SigmaOS."
 upstream = []
 
 [contract]
