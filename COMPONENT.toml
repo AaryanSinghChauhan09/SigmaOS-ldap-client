@@ -7,7 +7,7 @@ description = "LDAP client — directory bind/search against OpenLDAP/Active Dir
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-ldap-client"]
 depends_on = []
 
 [maturity]
