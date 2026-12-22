@@ -4,7 +4,7 @@
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~1007 non-empty LOC
 - **Tests:** `tests/` present
-- **Provides:** `component`
+- **Provides:** `sigmaos-ldap-client`
 
 ## CLI
 
