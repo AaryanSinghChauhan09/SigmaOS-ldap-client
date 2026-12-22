@@ -4,7 +4,7 @@ LDAP Client
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-ldap-client`
 - **Maturity:** Implemented
 - **Language:** rust
 
