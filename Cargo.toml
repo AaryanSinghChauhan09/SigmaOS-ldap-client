@@ -3,7 +3,7 @@ name = "SigmaOS-ldap-client"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS ldap-client component - cloud"
+description = "LDAP client — directory bind/search against OpenLDAP/Active Directory for SigmaOS"
 
 [lib]
 name = "ldap_client"
